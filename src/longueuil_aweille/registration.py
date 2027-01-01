@@ -2,12 +2,11 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from playwright.async_api import Page, async_playwright
-from rich.console import Console
+from playwright.async_api import async_playwright
 from rich.panel import Panel
 
-from .config import Settings
 from .dates import (
     RegistrationWindow,
     countdown_sleep,
@@ -16,14 +15,26 @@ from .dates import (
     prevent_sleep,
     restore_sleep,
 )
-from .navigation import navigate_to_search
-from .selectors import DEFAULT_CART_SELECTORS, CartSelectors
+from .lifecycle import (
+    WaitAction,
+    plan_wait_action,
+    standby_sleep_seconds,
+)
+from .navigation import launch_browser, navigate_to_search
+from .selectors import DEFAULT_CART_SELECTORS, INFO_BUTTON_SELECTOR, CartSelectors
 from .status import (
     ActivityStatus,
     RegistrationStatus,
+    classify_submit_result,
     get_status_from_image_src,
     iterate_pagination,
 )
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
+    from rich.console import Console
+
+    from .config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +48,6 @@ _RESULT_INDICATORS = [
     "ne répond pas au critère",
     "Erreur",
     "liste d'attente",
-    "attente",
     "confirmée",
     "confirmation",
 ]
@@ -91,8 +101,8 @@ class RegistrationBot:
             return await self._run_single_session()
 
         # Distant standby: if more than 5 minutes away (300 seconds), close browser and sleep
-        if secs > 300:
-            standby_secs = secs - 300
+        standby_secs = standby_sleep_seconds(secs)
+        if standby_secs is not None:
             if self._console:
                 schedule_str = f" ({self.settings.schedule})" if self.settings.schedule else ""
                 rem_str = format_time_remaining(self.registration_window.resident_start)
@@ -135,8 +145,9 @@ class RegistrationBot:
         return await self._run_single_session()
 
     async def _run_single_session(self) -> RegistrationStatus:
+        self.last_activity_status = None
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.settings.headless)
+            browser = await launch_browser(pw, headless=self.settings.headless)
             context = await browser.new_context()
             page = await context.new_page()
 
@@ -165,6 +176,14 @@ class RegistrationBot:
 
                 if result == RegistrationStatus.SUCCESS:
                     await self._fill_credentials(page)
+                    if self.settings.dry_run:
+                        logger.info("Dry run enabled - skipping submission")
+                        if self._console:
+                            self._console.print(
+                                "[yellow]*[/] Dry run: credentials filled, submission skipped."
+                            )
+                        return RegistrationStatus.DRY_RUN
+
                     status = await self._submit(page)
 
                     if status == RegistrationStatus.SUCCESS:
@@ -218,7 +237,11 @@ class RegistrationBot:
             elapsed = int(asyncio.get_running_loop().time() - start_time)
             logger.info(f"Attempt #{attempts} (elapsed: {elapsed}s)")
 
-            result = await self._find_and_select_activity(page)
+            try:
+                result = await self._find_and_select_activity(page)
+            except Exception as e:
+                logger.warning(f"Could not check activity on page: {e}")
+                result = None
 
             if result == RegistrationStatus.SUCCESS:
                 logger.info("Activity found and selected!")
@@ -230,7 +253,8 @@ class RegistrationBot:
                 and self.registration_window.resident_start
             ):
                 secs = self.registration_window.seconds_until_open()
-                if secs > 300:
+                plan = plan_wait_action(secs)
+                if plan.action == WaitAction.STOP_STANDBY:
                     # More than 5 minutes away - return NOT_YET_OPEN so browser closes for distant standby
                     logger.info(
                         f"Registration for '{self.settings.activity_name}' opens at "
@@ -238,9 +262,9 @@ class RegistrationBot:
                         f"(in {format_time_remaining(self.registration_window.resident_start)})."
                     )
                     return RegistrationStatus.NOT_YET_OPEN
-                elif secs > 15:
+                if plan.action == WaitAction.SLEEP_ON_PAGE:
                     # Between 15 seconds and 5 minutes away - sleep on page until 15s before opening
-                    sleep_time = secs - 15
+                    sleep_time = plan.sleep_seconds
                     logger.info(
                         f"Registration opens in {format_time_remaining(self.registration_window.resident_start)} "
                         f"(at {self.registration_window.raw_resident_start}). "
@@ -270,8 +294,12 @@ class RegistrationBot:
 
             logger.info("Activity not available yet, refreshing...")
             await asyncio.sleep(self.settings.refresh_interval)
-            await page.reload(wait_until="networkidle")
-            await page.wait_for_selector("table", state="visible")
+            try:
+                await page.reload(wait_until="networkidle")
+                await page.wait_for_selector(self.selectors.results_table, state="visible")
+            except Exception as e:
+                logger.warning(f"Page refresh failed: {e} - will retry")
+                continue
 
         return None
 
@@ -293,7 +321,19 @@ class RegistrationBot:
         paginated_result = await iterate_pagination(page, try_page)
         if paginated_result is not None:
             return paginated_result
+        await self._return_to_first_page(page)
         return self.last_activity_status
+
+    async def _return_to_first_page(self, page: Page) -> None:
+        """Return to the first results page after pagination so the poll loop reloads it."""
+        page_links = page.locator(self.selectors.pagination_links)
+        try:
+            if await page_links.count() > 0:
+                await page_links.first.click()
+                await page.wait_for_load_state("networkidle")
+                await page.wait_for_selector(self.selectors.results_table, state="visible")
+        except Exception as e:
+            logger.debug(f"Could not return to first results page: {e}")
 
     async def _try_select_on_page(self, page: Page) -> RegistrationStatus | None:
         activity_name = self.settings.activity_name
@@ -304,13 +344,15 @@ class RegistrationBot:
 
         for i in range(count):
             el = activity_elements.nth(i)
-            parent_row = el.locator("xpath=ancestor::tr[1]")
+            parent_row = el.locator(self.selectors.row_xpath)
+            if await parent_row.count() == 0:
+                continue
             row_content = await parent_row.inner_text()
 
             if self.settings.schedule and self.settings.schedule.lower() not in row_content.lower():
                 continue
 
-            select_btn = parent_row.locator("input[type='image'][id*='Selecteur']")
+            select_btn = parent_row.locator(self.selectors.select_button)
             btn_count = await select_btn.count()
 
             if btn_count > 0:
@@ -338,7 +380,7 @@ class RegistrationBot:
                     return RegistrationStatus.ACTIVITY_FULL
 
                 is_full = "COMPLET" in row_content.upper()
-                if is_full and not getattr(self.settings, "waitlist", False):
+                if is_full and not self.settings.waitlist:
                     logger.info("Activity found but is COMPLET (full) and waitlist is disabled")
                     return RegistrationStatus.ACTIVITY_FULL
 
@@ -358,8 +400,8 @@ class RegistrationBot:
                 await btn.click()
 
                 # On the live site, wait for ASP.NET partial postback to confirm selection in DOM
-                if "BT_Panier_IN" in src:
-                    out_btn = parent_row.locator("input[type='image'][src*='BT_Panier_OUT.gif']")
+                if self.selectors.panel_in_marker in src:
+                    out_btn = parent_row.locator(self.selectors.panel_out_button)
                     try:
                         await out_btn.wait_for(timeout=3000)
                         logger.info("Activity selection confirmed in DOM (BT_Panier_OUT)")
@@ -374,7 +416,7 @@ class RegistrationBot:
 
                 cart_btn = page.locator(self.selectors.cart_button)
                 if await cart_btn.count() == 0:
-                    cart_btn = page.locator("input[id*='ctlAppelPanierIdent']").first
+                    cart_btn = page.locator(self.selectors.cart_button_fallback).first
 
                 if await cart_btn.count() > 0:
                     await cart_btn.click()
@@ -396,7 +438,7 @@ class RegistrationBot:
                     logger.info("Activity found but is ANNULÉE (cancelled)")
                     return RegistrationStatus.ACTIVITY_CANCELLED
 
-                info_btn = parent_row.locator("input[type='image'][title*=\"dates d'inscription\"]")
+                info_btn = parent_row.locator(INFO_BUTTON_SELECTOR)
                 if await info_btn.count() > 0 or "Inscription non disponible" in row_content:
                     logger.info("Activity found but registration not open yet")
                     if self.registration_window is None:
@@ -419,19 +461,25 @@ class RegistrationBot:
 
     async def _unregister_participants(self, page: Page) -> bool:
         logger.info("Unregistering participants from cart...")
+        unregistered_any = False
         for i in range(len(self.settings.participants)):
             unregister_selector = self.selectors.unregister_button_template.format(i=i)
             unregister_btn = page.locator(unregister_selector)
             if await unregister_btn.count() > 0:
                 await unregister_btn.first.click()
-                confirm_btn = page.locator("input#OUI[value='OUI']")
+                confirm_btn = page.locator(self.selectors.confirm_yes_button)
                 try:
                     await confirm_btn.wait_for(state="visible", timeout=2000)
                     await confirm_btn.click()
                     await page.wait_for_load_state("networkidle")
                     logger.info(f"Unregistered participant {i}")
+                    unregistered_any = True
                 except TimeoutError:
                     logger.debug(f"No confirmation dialog for participant {i}")
+
+        if not unregistered_any:
+            logger.warning("No unregister buttons found - nothing was unregistered")
+            return False
 
         page_content = await page.locator("body").inner_text()
         if any(
@@ -442,7 +490,7 @@ class RegistrationBot:
             return True
 
         logger.warning(f"Could not confirm unregistration. Page snippet: {page_content[:200]}")
-        return True
+        return False
 
     async def _prompt_unregister(self) -> bool:
         loop = asyncio.get_running_loop()
@@ -470,33 +518,18 @@ class RegistrationBot:
         await page.wait_for_load_state("networkidle")
 
         page_content = await self._wait_for_result(page)
-        page_lower = page_content.lower()
+        status = classify_submit_result(page_content)
 
-        if (
-            "place réservée" in page_lower
-            or "liste d'attente" in page_lower
-            or "attente" in page_lower
-            or "confirmée" in page_lower
-            or "confirmation" in page_lower
-        ):
-            logger.info("Registration successful (enrolled or waitlisted)")
-            return RegistrationStatus.SUCCESS
+        match status:
+            case RegistrationStatus.SUCCESS:
+                logger.info("Registration successful (enrolled or waitlisted)")
+            case RegistrationStatus.ALREADY_ENROLLED:
+                logger.info("Already enrolled detected")
+            case RegistrationStatus.INVALID_CREDENTIALS:
+                logger.error("Invalid credentials - dossier not found")
+            case RegistrationStatus.AGE_CRITERIA_NOT_MET:
+                logger.error("Age criteria not met for this activity")
+            case _:
+                logger.error("Error detected on page or unknown page state after submission")
 
-        if "êtes déjà inscrit" in page_content or "déjà inscrit" in page_content.lower():
-            logger.info("Already enrolled detected")
-            return RegistrationStatus.ALREADY_ENROLLED
-
-        if "Aucun dossier" in page_content or "n'a été retrouvé" in page_content:
-            logger.error("Invalid credentials - dossier not found")
-            return RegistrationStatus.INVALID_CREDENTIALS
-
-        if "critère d'âge" in page_content or "ne répond pas au critère" in page_content:
-            logger.error("Age criteria not met for this activity")
-            return RegistrationStatus.AGE_CRITERIA_NOT_MET
-
-        if "Erreur" in page_content or "error" in page_content.lower():
-            logger.error("Error detected on page")
-            return RegistrationStatus.FAILED
-
-        logger.error("Unknown page state after submission")
-        return RegistrationStatus.FAILED
+        return status

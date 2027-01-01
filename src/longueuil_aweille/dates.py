@@ -1,13 +1,24 @@
 import asyncio
 import logging
+import os
 import re
+import shutil
+import subprocess
+import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from playwright.async_api import Locator, Page
-from rich.console import Console
+from .selectors import DATES_CLOSE_BUTTON, DATES_POPUP_TABLE, INFO_BUTTON_SELECTOR
+
+if TYPE_CHECKING:
+    from playwright.async_api import Locator, Page
+    from rich.console import Console
 
 logger = logging.getLogger(__name__)
+
+_sleep_preventer: subprocess.Popen[bytes] | None = None
 
 FRENCH_MONTHS = {
     "janvier": 1,
@@ -132,14 +143,14 @@ async def fetch_registration_window(
 ) -> RegistrationWindow | None:
     """Extract registration dates from the info popup inside a table row or container."""
     try:
-        info_btn = container.locator("input[type='image'][title*=\"dates d'inscription\"]")
+        info_btn = container.locator(INFO_BUTTON_SELECTOR)
         if await info_btn.count() == 0:
             return None
 
         await info_btn.first.click()
-        await page.wait_for_selector("table.DatesInscriptions", state="visible", timeout=timeout_ms)
+        await page.wait_for_selector(DATES_POPUP_TABLE, state="visible", timeout=timeout_ms)
 
-        dates_table = page.locator("table.DatesInscriptions")
+        dates_table = page.locator(DATES_POPUP_TABLE)
         if await dates_table.count() == 0:
             return None
 
@@ -173,7 +184,7 @@ async def fetch_registration_window(
                 window.resident_end = parse_french_datetime(end_str)
                 break
 
-        close_btn = page.locator("a[id*='ctlFermer']")
+        close_btn = page.locator(DATES_CLOSE_BUTTON)
         if await close_btn.count() > 0:
             await close_btn.first.click()
             await page.wait_for_load_state("networkidle")
@@ -186,8 +197,13 @@ async def fetch_registration_window(
 
 
 def prevent_sleep() -> None:
-    """Prevent Windows from sleeping while waiting for registration."""
-    import sys
+    """Prevent the system from sleeping while waiting for registration.
+
+    Supports Windows (SetThreadExecutionState), macOS (caffeinate), and
+    Linux (systemd-inhibit when available). Best-effort: failures are logged
+    at debug level and never interrupt the registration flow.
+    """
+    global _sleep_preventer
 
     if sys.platform == "win32":
         try:
@@ -199,11 +215,41 @@ def prevent_sleep() -> None:
             logger.debug("Preventing system sleep (ES_SYSTEM_REQUIRED set)")
         except Exception as e:
             logger.debug(f"Could not set thread execution state: {e}")
+    elif sys.platform == "darwin":
+        try:
+            _sleep_preventer = subprocess.Popen(
+                ["caffeinate", "-dimsu", "-w", str(os.getpid())],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.debug("Preventing system sleep (caffeinate)")
+        except Exception as e:
+            logger.debug(f"Could not start caffeinate: {e}")
+    elif sys.platform.startswith("linux"):
+        if shutil.which("systemd-inhibit") is None:
+            logger.debug("systemd-inhibit not available; system sleep not prevented")
+            return
+        try:
+            _sleep_preventer = subprocess.Popen(
+                [
+                    "systemd-inhibit",
+                    "--what=idle:sleep",
+                    "--who=longueuil-aweille",
+                    "--why=Waiting for registration to open",
+                    "sleep",
+                    "infinity",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.debug("Preventing system sleep (systemd-inhibit)")
+        except Exception as e:
+            logger.debug(f"Could not start systemd-inhibit: {e}")
 
 
 def restore_sleep() -> None:
     """Restore normal system sleep behavior."""
-    import sys
+    global _sleep_preventer
 
     if sys.platform == "win32":
         try:
@@ -214,6 +260,16 @@ def restore_sleep() -> None:
             logger.debug("Restored normal system sleep")
         except Exception as e:
             logger.debug(f"Could not restore thread execution state: {e}")
+    elif _sleep_preventer is not None:
+        try:
+            _sleep_preventer.terminate()
+            with suppress(Exception):
+                _sleep_preventer.wait(timeout=5)
+            logger.debug("Restored normal system sleep")
+        except Exception as e:
+            logger.debug(f"Could not stop sleep preventer: {e}")
+        finally:
+            _sleep_preventer = None
 
 
 async def countdown_sleep(

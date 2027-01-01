@@ -1,18 +1,25 @@
 import asyncio
+import logging
+import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+from pydantic import ValidationError
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
-from .browse import ActivityScraper, DomainNotFoundError
+from .browse import ActivityScraper, BrowseError, DomainNotFoundError
 from .config import Settings
 from .dates import format_time_remaining
 from .registration import RegistrationBot
 from .status import ActivityStatus, RegistrationStatus
 from .verify import VerificationBot, VerificationStatus
+
+if TYPE_CHECKING:
+    from .browse import Activity
 
 app = typer.Typer(
     name="longueuil-aweille",
@@ -38,8 +45,18 @@ def main(
         is_eager=True,
         help="Show version and exit",
     ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-V",
+        help="Enable verbose logging output",
+    ),
 ) -> None:
     _ = version
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     if ctx.invoked_subcommand is None:
         console.print(ctx.get_help())
 
@@ -75,16 +92,34 @@ def register(
         "--wait/--no-wait",
         help="Wait/standby until registration opens if not open yet",
     ),
-    waitlist: bool = typer.Option(
-        True,
+    waitlist: bool | None = typer.Option(
+        None,
         "--waitlist/--no-waitlist",
-        help="Register on waiting list if activity is full",
+        help="Register on waiting list if activity is full (overrides config)",
+    ),
+    dry_run: bool | None = typer.Option(
+        None,
+        "--dry-run/--no-dry-run",
+        help="Search, select and fill credentials without submitting",
     ),
 ) -> None:
     """Run the registration bot."""
     console.print()
     console.print(f"[dim]Loading config from {config}[/dim]")
-    settings = Settings.from_toml(config)
+    try:
+        settings = Settings.from_toml(config)
+    except tomllib.TOMLDecodeError as e:
+        console.print(f"[bold red]Invalid TOML in {config}:[/bold red] {e}")
+        raise typer.Exit(1) from None
+    except ValidationError as e:
+        console.print(f"[bold red]Invalid configuration in {config}:[/bold red]")
+        for error in e.errors():
+            location = ".".join(str(part) for part in error["loc"]) or "config"
+            console.print(f"  [yellow]{location}[/yellow]: {error['msg']}")
+        raise typer.Exit(1) from None
+    except (OSError, TypeError, ValueError) as e:
+        console.print(f"[bold red]Could not load configuration from {config}:[/bold red] {e}")
+        raise typer.Exit(1) from None
 
     if headless is not None:
         settings.headless = headless
@@ -94,6 +129,8 @@ def register(
         settings.wait_until_open = wait
     if waitlist is not None:
         settings.waitlist = waitlist
+    if dry_run is not None:
+        settings.dry_run = dry_run
 
     if not settings.participants:
         console.print("[red]Error: No participants configured[/red]")
@@ -154,6 +191,13 @@ def register(
         case RegistrationStatus.UNREGISTERED:
             console.print(
                 Panel("[yellow]Registration cancelled and spot released[/]", border_style="yellow")
+            )
+        case RegistrationStatus.DRY_RUN:
+            console.print(
+                Panel(
+                    "[cyan]Dry run complete - activity selected and credentials filled (not submitted)[/]",
+                    border_style="cyan",
+                )
             )
         case RegistrationStatus.ALREADY_ENROLLED:
             console.print(
@@ -225,7 +269,11 @@ def register(
 def verify(
     carte_acces: str = typer.Option(..., "--carte", "-c", help="Numéro de carte d'accès"),
     telephone: str = typer.Option(..., "--tel", "-t", help="Numéro de téléphone"),
-    headless: bool = typer.Option(True, help="Run browser in headless mode"),
+    headless: bool = typer.Option(
+        False,
+        "--headless/--no-headless",
+        help="Run browser in headless mode (may be blocked by Cloudflare)",
+    ),
 ) -> None:
     """Verify account credentials are valid."""
     console.print()
@@ -285,9 +333,9 @@ def browse(
         help="Filter by age (e.g., 5, 8, 12)",
     ),
     headless: bool = typer.Option(
-        True,
+        False,
         "--headless/--no-headless",
-        help="Run browser in headless mode",
+        help="Run browser in headless mode (may be blocked by Cloudflare)",
     ),
 ) -> None:
     """Browse available activities."""
@@ -316,6 +364,7 @@ def browse(
         domain=domain,
         available_only=available_only,
         headless=headless,
+        keyword=name_contains,
     )
 
     try:
@@ -326,6 +375,9 @@ def browse(
             console.print("\n[yellow]Available domains:[/yellow]")
             for d in e.available_domains:
                 console.print(f"  • {d}")
+        raise typer.Exit(1) from None
+    except BrowseError as e:
+        console.print(f"[bold red]{e}[/bold red]")
         raise typer.Exit(1) from None
 
     if name_contains or location_contains or day or age:
@@ -340,14 +392,17 @@ def browse(
         console.print("[yellow]No activities found matching criteria[/yellow]")
         return
 
-    table = Table(title=f"Activities ({len(activities)} found)")
-    table.add_column("Activity", style="cyan", no_wrap=False, width=35)
-    table.add_column("Age", style="white", width=10)
-    table.add_column("Day/Time", style="white", width=20)
-    table.add_column("Location", style="white", width=25)
-    table.add_column("Spots", style="white", justify="right", width=6)
-    table.add_column("Reg. Opens", style="white", width=18)
-    table.add_column("Status", style="white", width=12)
+    _print_activities(activities, console)
+
+
+def _print_activities(activities: list[Activity], console: Console) -> None:
+    """Render activities in a compact table that stays readable on 80-column terminals."""
+    table = Table(title=f"Activities ({len(activities)} found)", expand=False)
+    table.add_column("Activity / Location", style="cyan", overflow="fold", max_width=26)
+    table.add_column("Age", style="white", no_wrap=True)
+    table.add_column("Schedule / Reg. Opens", style="white", overflow="fold", max_width=28)
+    table.add_column("Spots", style="white", justify="right", no_wrap=True)
+    table.add_column("Status", style="white", no_wrap=True)
 
     status_styles = {
         ActivityStatus.AVAILABLE: "[green]Available[/]",
@@ -364,23 +419,19 @@ def browse(
             if activity.age_max < 150
             else f"{activity.age_min}+"
         )
-        schedule = f"{activity.days[:10]} {activity.times[:8]}".strip()
-        location = activity.location[:25] if activity.location else "-"
+        location = activity.location or "-"
+        activity_cell = f"{activity.name}\n[dim]{location}[/dim]"
 
-        reg_opens = "-"
+        schedule = f"{activity.days} {activity.times}".strip() or "-"
+        schedule_cell = schedule
         if activity.registration_dates and activity.registration_dates.resident_start:
-            date_str = activity.registration_dates.resident_start
-            if "," in date_str:
-                date_str = date_str.split(",")[0]
-            reg_opens = date_str[:16]
+            schedule_cell += f"\n[dim]Opens: {activity.registration_dates.resident_start}[/dim]"
 
         table.add_row(
-            activity.name[:35],
+            activity_cell,
             age_str,
-            schedule[:20],
-            location,
+            schedule_cell,
             str(activity.spots),
-            reg_opens,
             status_str,
         )
 

@@ -4,8 +4,15 @@ from dataclasses import dataclass
 from playwright.async_api import Locator, Page, async_playwright
 
 from .dates import fetch_registration_window
-from .navigation import navigate_to_search
-from .selectors import DEFAULT_BROWSE_SELECTORS, BrowseSelectors
+from .navigation import BrowseError as BrowseError
+from .navigation import DomainNotFoundError as DomainNotFoundError
+from .navigation import ScrapeError, launch_browser, navigate_to_search
+from .selectors import (
+    DEFAULT_BROWSE_SELECTORS,
+    INFO_BUTTON_SELECTOR,
+    SELECT_BUTTON_SELECTOR,
+    BrowseSelectors,
+)
 from .status import (
     ActivityStatus,
     get_status_from_image_src,
@@ -13,17 +20,6 @@ from .status import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class BrowseError(Exception):
-    pass
-
-
-class DomainNotFoundError(BrowseError):
-    def __init__(self, domain: str, available_domains: list[str]):
-        self.domain = domain
-        self.available_domains = available_domains
-        super().__init__(f"Domain '{domain}' not found. Available: {', '.join(available_domains)}")
 
 
 @dataclass
@@ -61,6 +57,7 @@ class ActivityScraper:
         timeout: int = 60,
         registration_url: str = "https://loisir.longueuil.quebec/inscription/Pages/Anonyme/Resultat/Page.fr.aspx?m=1",
         selectors: BrowseSelectors = DEFAULT_BROWSE_SELECTORS,
+        keyword: str = "",
     ):
         self.domain = domain
         self.available_only = available_only
@@ -68,12 +65,13 @@ class ActivityScraper:
         self.timeout = timeout
         self.registration_url = registration_url
         self.selectors = selectors
+        self.keyword = keyword
         self.activities: list[Activity] = []
 
     async def run(self) -> list[Activity]:
         logger.info("Starting activity scraper...")
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.headless)
+            browser = await launch_browser(pw, headless=self.headless)
             context = await browser.new_context()
             page = await context.new_page()
 
@@ -81,6 +79,7 @@ class ActivityScraper:
                 await navigate_to_search(
                     page,
                     registration_url=self.registration_url,
+                    activity_name=self.keyword,
                     domain=self.domain,
                     available_only=self.available_only,
                 )
@@ -89,8 +88,8 @@ class ActivityScraper:
             except DomainNotFoundError:
                 raise
             except Exception as e:
-                logger.error(f"Scraping failed: {e}")
-                return self.activities
+                logger.debug(f"Scraping failed: {e}")
+                raise ScrapeError(f"Scraping failed: {e}") from e
             finally:
                 await browser.close()
 
@@ -124,13 +123,33 @@ class ActivityScraper:
                 return None
 
             status = ActivityStatus.AVAILABLE
+            row_text_upper = (await row.inner_text()).upper()
 
-            status_cell = cells.nth(0)
-            status_img = status_cell.locator("img[id*='Grille'], img[src*='Inscr']").first
+            # Live rows put the status icons and info button in the second cell,
+            # while older fixtures used the first cell.
+            status_img = row.locator("img[id*='Grille'], img[src*='Inscr']").first
             if await status_img.count() > 0:
                 src = await status_img.get_attribute("src") or ""
                 alt = await status_img.get_attribute("alt") or ""
                 status = get_status_from_image_src(src, alt)
+
+            select_btn = row.locator(SELECT_BUTTON_SELECTOR)
+            if await select_btn.count() > 0:
+                src = await select_btn.first.get_attribute("src") or ""
+                alt = await select_btn.first.get_attribute("alt") or ""
+                btn_status = get_status_from_image_src(src, alt)
+                if btn_status != ActivityStatus.AVAILABLE:
+                    status = btn_status
+            elif (
+                await row.locator(INFO_BUTTON_SELECTOR).count() > 0
+                or "INSCRIPTION NON DISPONIBLE" in row_text_upper
+            ):
+                status = ActivityStatus.NOT_YET
+
+            if "COMPLET" in row_text_upper:
+                status = ActivityStatus.FULL
+            if "ANNULÉE" in row_text_upper:
+                status = ActivityStatus.CANCELLED
 
             name_cell = await cells.nth(2).inner_text()
             name_lines = name_cell.strip().split("\n")

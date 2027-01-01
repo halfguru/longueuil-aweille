@@ -1,5 +1,11 @@
 from dataclasses import dataclass
 
+DATES_POPUP_TABLE = "table.DatesInscriptions"
+DATES_CLOSE_BUTTON = "a[id*='ctlFermer']"
+INFO_BUTTON_SELECTOR = "input[type='image'][title*=\"dates d'inscription\"]"
+SELECT_BUTTON_SELECTOR = "input[type='image'][id*='Selecteur']"
+RESULTS_TABLE_SELECTOR = "table.tabDonnees"
+
 
 @dataclass
 class SearchSelectors:
@@ -8,6 +14,10 @@ class SearchSelectors:
     available_only_radio: str
     search_all_radio: str
     search_button: str
+    cookie_button: str = "#c-p-bn"
+    domain_option: str = "li.rtLI"
+    domain_checkbox: str = ".rtChk"
+    results_table: str = RESULTS_TABLE_SELECTOR
 
 
 @dataclass
@@ -18,6 +28,14 @@ class CartSelectors:
     unregister_button_template: str
     validate_button: str
     result_container: str = "body"
+    row_xpath: str = "xpath=ancestor::tr[1]"
+    select_button: str = SELECT_BUTTON_SELECTOR
+    cart_button_fallback: str = "input[id*='ctlAppelPanierIdent']"
+    panel_in_marker: str = "BT_Panier_IN"
+    panel_out_button: str = "input[type='image'][src*='BT_Panier_OUT.gif']"
+    confirm_yes_button: str = "input#OUI[value='OUI']"
+    pagination_links: str = "a[id*='ctlLienPage']"
+    results_table: str = RESULTS_TABLE_SELECTOR
 
 
 @dataclass

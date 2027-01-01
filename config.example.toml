@@ -9,8 +9,10 @@
 # Registration URL (default is the Longueuil recreation site)
 # registration_url = "https://loisir.longueuil.quebec/inscription/Pages/Anonyme/Resultat/Page.fr.aspx?m=1"
 
-# Run browser in headless mode (no visible window)
-headless = true
+# Run browser in headless mode (no visible window).
+# The portal uses Cloudflare verification that blocks headless browsers;
+# keep this false so the browser can pass verification.
+headless = false
 
 # How long to keep searching before giving up (seconds)
 timeout = 600
@@ -20,6 +22,9 @@ refresh_interval = 5.0
 
 # Allow registering on the waiting list if regular spots are full (default: false)
 # waitlist = true
+
+# Search, select the activity and fill credentials without submitting (default: false)
+# dry_run = true
 
 # Domain/category filter (e.g., "Activités aquatiques (Vieux-Longueuil)")
 # Use `uv run aweille browse` to see available domains
