@@ -3,7 +3,7 @@ from enum import Enum
 
 from playwright.async_api import Page, async_playwright
 
-from .navigation import retry_goto
+from .navigation import launch_browser, retry_goto
 from .selectors import DEFAULT_VERIFY_SELECTORS, VerifySelectors
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ class VerificationBot:
     async def run(self) -> VerificationStatus:
         logger.info("Starting credential verification")
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.headless)
+            browser = await launch_browser(pw, headless=self.headless)
             context = await browser.new_context()
             page = await context.new_page()
 

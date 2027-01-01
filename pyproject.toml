@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Aweille! Auto-register for Longueuil municipal activities before anyone else"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.15"
 authors = [{ name = "Simon" }]
 keywords = [
     "playwright",
@@ -19,24 +19,23 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
-    "playwright>=1.40.0",
-    "pydantic>=2.0.0",
-    "pydantic-settings>=2.0.0",
-    "typer>=0.9.0",
-    "rich>=13.0.0",
+    "playwright>=1.66.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.17.0",
+    "typer>=0.35.0",
+    "rich>=15.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0",
-    "pytest-cov>=4.0.0",
-    "ruff>=0.2.0",
-    "mypy>=1.8.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
 ]
 
 [project.scripts]
@@ -55,7 +54,7 @@ build-backend = "hatchling.build"
 packages = ["src/longueuil_aweille"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py315"
 line-length = 100
 
 [tool.ruff.lint]
@@ -83,7 +82,7 @@ ignore = [
 known-first-party = ["longueuil_aweille"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.15"
 strict = true
 warn_return_any = true
 warn_unused_ignores = true
@@ -110,5 +109,5 @@ exclude_lines = [
 
 [dependency-groups]
 dev = [
-    "pre-commit>=4.5.1",
+    "pre-commit>=4.7.0",
 ]

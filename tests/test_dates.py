@@ -1,5 +1,8 @@
+import sys
 from datetime import datetime
+from unittest.mock import MagicMock, patch
 
+from longueuil_aweille import dates
 from longueuil_aweille.dates import (
     RegistrationWindow,
     format_time_remaining,
@@ -92,3 +95,45 @@ async def test_countdown_sleep_with_console():
 
     console.status.assert_called_once()
     assert status_mock.update.called
+
+
+def test_prevent_and_restore_sleep_linux_with_systemd_inhibit():
+    process = MagicMock()
+    with (
+        patch.object(sys, "platform", "linux"),
+        patch.object(dates.shutil, "which", return_value="/usr/bin/systemd-inhibit"),
+        patch.object(dates.subprocess, "Popen", return_value=process) as popen,
+    ):
+        dates.prevent_sleep()
+        popen.assert_called_once()
+        assert popen.call_args[0][0][0] == "systemd-inhibit"
+
+        dates.restore_sleep()
+        process.terminate.assert_called_once()
+        assert dates._sleep_preventer is None
+
+
+def test_prevent_sleep_linux_without_systemd_inhibit():
+    with (
+        patch.object(sys, "platform", "linux"),
+        patch.object(dates.shutil, "which", return_value=None),
+        patch.object(dates.subprocess, "Popen") as popen,
+    ):
+        dates.prevent_sleep()
+        popen.assert_not_called()
+        assert dates._sleep_preventer is None
+
+
+def test_prevent_and_restore_sleep_macos_uses_caffeinate():
+    process = MagicMock()
+    with (
+        patch.object(sys, "platform", "darwin"),
+        patch.object(dates.subprocess, "Popen", return_value=process) as popen,
+    ):
+        dates.prevent_sleep()
+        popen.assert_called_once()
+        assert popen.call_args[0][0][0] == "caffeinate"
+
+        dates.restore_sleep()
+        process.terminate.assert_called_once()
+        assert dates._sleep_preventer is None

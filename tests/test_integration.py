@@ -821,7 +821,7 @@ async def test_navigate_to_search_full():
     </li>
     <input type="radio" name="ctlSelDisponibilite" value="ctlDispoSeulement">
     <input type="text" id="ctlBlocRecherche_ctlMotsCles_ctlMotsCle">
-    <button id="ctlBlocRecherche_ctlRechercher" onclick="const t = document.createElement('table'); t.innerHTML = '<tr><td>result</td></tr>'; document.body.appendChild(t);">Rechercher</button>
+    <button id="ctlBlocRecherche_ctlRechercher" onclick="const t = document.createElement('table'); t.className = 'tabDonnees'; t.innerHTML = '<tr><td>result</td></tr>'; document.body.appendChild(t);">Rechercher</button>
     </body></html>"""
 
     async with async_playwright() as pw:
@@ -847,4 +847,154 @@ async def test_navigate_to_search_full():
         assert input_val == "Parent et enfant 3"
         table_count = await page.locator("table").count()
         assert table_count > 0
+        await browser.close()
+
+
+async def test_navigate_to_search_unknown_domain_raises():
+    from longueuil_aweille.navigation import DomainNotFoundError, navigate_to_search
+
+    html = """<html><body>
+    <li class="rtLI"><span>Activit&eacute;s aquatiques</span><input type="checkbox" class="rtChk"></li>
+    <li class="rtLI"><span>Sports</span><input type="checkbox" class="rtChk"></li>
+    <a href="#domaines">Domaines</a>
+    </body></html>"""
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        context = await browser.new_context()
+        page = await context.new_page()
+
+        await page.route(
+            re.compile(r".*"),
+            lambda route: route.fulfill(body=html, content_type="text/html; charset=utf-8"),
+        )
+
+        with pytest.raises(DomainNotFoundError) as exc_info:
+            await navigate_to_search(
+                page,
+                registration_url="http://mock-test.local/portal",
+                domain="Bad Domain",
+            )
+
+        assert exc_info.value.domain == "Bad Domain"
+        assert "Activités aquatiques" in exc_info.value.available_domains
+        assert "Sports" in exc_info.value.available_domains
+        await browser.close()
+
+
+LIVE_RESULTS_HTML = """<html><body>
+<table class="tabDonnees">
+  <tr><td>header</td><td>only</td></tr>
+  <tr>
+    <td><input type="image" id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl01_ctlLigneAct_ctlSelectionPanier_ctlImageButtonSelecteur" src="../../../Img/BT_Panier_IN.gif"></td>
+    <td>
+      <img id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl01_ctlLigneAct_ctlInfoInscription_ctlListeClientele_ctl00_ctlImg" src="../../../DepotFichier/SituationInsc/04.gif" alt="Inscription Internet permise pour les r&eacute;sidents">
+      <input type="image" id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl01_ctlLigneAct_ctlInfoInscription_ctlInfoInscr" title="Cliquer pour voir les dates d'inscription">
+    </td>
+    <td>Natation adulte 1<br>VLNAAA1<br>COMPLET</td>
+    <td>Activit&eacute;s aquatiques (Vieux-Longueuil)</td>
+    <td>13</td><td>99</td>
+    <td>11 Janvier 2027</td><td>8 Mars 2027</td>
+    <td>R&eacute;gie Aquatique</td><td>0</td><td>55 $</td>
+    <td>Lun.</td><td>20:45-21:30</td><td>Centre Olympia</td>
+  </tr>
+  <tr>
+    <td><input type="image" id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl06_ctlLigneAct_ctlSelectionPanier_ctlImageButtonSelecteur" src="../../../Img/BT_Panier_IN.gif"></td>
+    <td>
+      <img id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl06_ctlLigneAct_ctlInfoInscription_ctlListeClientele_ctl00_ctlImg" src="../../../DepotFichier/SituationInsc/04.gif" alt="Inscription Internet permise pour les r&eacute;sidents">
+      <input type="image" id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl06_ctlLigneAct_ctlInfoInscription_ctlInfoInscr" title="Cliquer pour voir les dates d'inscription">
+    </td>
+    <td>Natation adulte 2<br>VLNAAA2</td>
+    <td>Activit&eacute;s aquatiques (Vieux-Longueuil)</td>
+    <td>13</td><td>99</td>
+    <td>14 Janvier 2027</td><td>11 Mars 2027</td>
+    <td>R&eacute;gie Aquatique</td><td>3</td><td>55 $</td>
+    <td>Jeu.</td><td>09:00-09:45</td><td>Centre Olympia</td>
+  </tr>
+  <tr>
+    <td></td>
+    <td>
+      <input type="image" id="ctlGrille_ctlGrilleActivite_ctlListeAct_ctl07_ctlLigneAct_ctlInfoInscription_ctlInfoInscr" title="Cliquer pour voir les dates d'inscription">
+    </td>
+    <td>Parent-b&eacute;b&eacute;<br>VLNPB1</td>
+    <td>Activit&eacute;s aquatiques (Vieux-Longueuil)</td>
+    <td>1</td><td>3</td>
+    <td>14 Janvier 2027</td><td>11 Mars 2027</td>
+    <td>R&eacute;gie Aquatique</td><td>0</td><td>55 $</td>
+    <td>Sam.</td><td>10:25-10:55</td><td>Centre Olympia</td>
+  </tr>
+</table>
+<table class="DatesInscriptions">
+  <tr><td class="Lieu"><strong>Internet</strong></td><td class="Clientele"><strong>R&eacute;sident</strong></td><td class="Dates">1 D&eacute;cembre 2026, 18:30</td><td class="Dates">11 Janvier 2027, 08:00</td></tr>
+  <tr><td class="Clientele"><strong>Non-r&eacute;sident</strong></td><td class="Dates">7 D&eacute;cembre 2026, 19:00</td><td class="Dates">11 Janvier 2027, 08:00</td></tr>
+</table>
+<a id="ctlGrille_ctlBulleDates_ctlFermer">Fermer</a>
+</body></html>"""
+
+
+async def test_browse_parses_live_dom_structure():
+    from longueuil_aweille.browse import ActivityScraper
+    from longueuil_aweille.status import ActivityStatus
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        context = await browser.new_context()
+        page = await context.new_page()
+        await page.route(
+            re.compile(r".*"),
+            lambda route: route.fulfill(
+                body=LIVE_RESULTS_HTML, content_type="text/html; charset=utf-8"
+            ),
+        )
+        await page.goto("http://mock-test.local/browse")
+
+        scraper = ActivityScraper(headless=True)
+        await scraper._scrape_current_page(page)
+
+        assert len(scraper.activities) == 3
+
+        full, available, not_open = scraper.activities
+        assert full.name == "Natation adulte 1"
+        assert full.code == "VLNAAA1"
+        assert full.status == ActivityStatus.FULL
+        assert full.spots == 0
+        assert full.registration_dates is not None
+        assert full.registration_dates.resident_start == "1 Décembre 2026, 18:30"
+
+        assert available.name == "Natation adulte 2"
+        assert available.code == "VLNAAA2"
+        assert available.status == ActivityStatus.AVAILABLE
+        assert available.spots == 3
+        assert available.days == "Jeu."
+        assert available.times == "09:00-09:45"
+        assert available.location == "Centre Olympia"
+
+        assert not_open.name == "Parent-bébé"
+        assert not_open.status == ActivityStatus.NOT_YET
+        await browser.close()
+
+
+async def test_retry_goto_raises_cloudflare_challenge_error():
+    from longueuil_aweille.navigation import CloudflareChallengeError, retry_goto
+
+    calls = 0
+
+    async def handle(route):
+        nonlocal calls
+        calls += 1
+        await route.fulfill(
+            body="<html><head><title>Just a moment...</title></head><body>Verifying</body></html>",
+            content_type="text/html; charset=utf-8",
+        )
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        context = await browser.new_context()
+        page = await context.new_page()
+        await page.route(re.compile(r".*"), handle)
+
+        with pytest.raises(CloudflareChallengeError, match="headed mode"):
+            await retry_goto(page, "http://mock-test.local/portal")
+
+        assert calls == 1
         await browser.close()

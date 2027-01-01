@@ -1,11 +1,15 @@
 import re
-from pathlib import Path
+import tomllib
+from typing import TYPE_CHECKING
 
-from pydantic import Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-class Participant(BaseSettings):
+
+class Participant(BaseModel):
     name: str = Field(..., description="Participant name for logging")
     age: int = Field(..., description="Participant age for validation")
     carte_acces: str = Field(..., description="Numéro de carte d'accès (14 digits)")
@@ -56,6 +60,10 @@ class Settings(BaseSettings):
         default=False,
         description="Allow waitlist registration if activity regular spots are full",
     )
+    dry_run: bool = Field(
+        default=False,
+        description="Search, select activity and fill credentials without submitting",
+    )
     participants: list[Participant] = Field(default_factory=list)
 
     @field_validator("activity_name")
@@ -66,9 +74,7 @@ class Settings(BaseSettings):
         return v
 
     @classmethod
-    def from_toml(cls, path: Path) -> "Settings":
-        import tomllib
-
+    def from_toml(cls, path: Path) -> Settings:
         with path.open("rb") as f:
             data = tomllib.load(f)
 

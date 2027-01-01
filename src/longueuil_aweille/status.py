@@ -1,9 +1,12 @@
 import logging
 from collections.abc import Awaitable, Callable
 from enum import Enum
-from typing import TypeVar
+from typing import TYPE_CHECKING
 
-from playwright.async_api import Page
+from .selectors import RESULTS_TABLE_SELECTOR
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +33,38 @@ class RegistrationStatus(Enum):
     ACTIVITY_CANCELLED = "activity_cancelled"
     REGISTRATION_NEVER_AVAILABLE = "registration_never_available"
     NOT_YET_OPEN = "not_yet_open"
+    DRY_RUN = "dry_run"
     FAILED = "failed"
     TIMEOUT = "timeout"
+
+
+def classify_submit_result(page_content: str) -> RegistrationStatus:
+    """Classify the page text shown after submitting the registration form.
+
+    Failure states are checked before success so an error page mentioning
+    "confirmation" or similar wording is not misclassified as SUCCESS.
+    """
+    page_lower = page_content.lower()
+
+    if "aucun dossier" in page_lower or "n'a été retrouvé" in page_lower:
+        return RegistrationStatus.INVALID_CREDENTIALS
+
+    if "critère d'âge" in page_lower or "ne répond pas au critère" in page_lower:
+        return RegistrationStatus.AGE_CRITERIA_NOT_MET
+
+    if "déjà inscrit" in page_lower:
+        return RegistrationStatus.ALREADY_ENROLLED
+
+    if "erreur" in page_lower or "error" in page_lower:
+        return RegistrationStatus.FAILED
+
+    if any(
+        phrase in page_lower
+        for phrase in ("place réservée", "liste d'attente", "confirmée", "confirmation")
+    ):
+        return RegistrationStatus.SUCCESS
+
+    return RegistrationStatus.FAILED
 
 
 def get_status_from_image_src(src: str, alt: str = "") -> ActivityStatus:
@@ -49,12 +82,10 @@ def get_status_from_image_src(src: str, alt: str = "") -> ActivityStatus:
     return ActivityStatus.AVAILABLE
 
 
-T = TypeVar("T")
-
-PageCallback = Callable[[Page], Awaitable[T | None]]
+type PageCallback[T] = Callable[[Page], Awaitable[T | None]]
 
 
-async def iterate_pagination(
+async def iterate_pagination[T](
     page: Page,
     callback: PageCallback[T],
     pagination_selector: str = "a[id*='ctlLienPage']",
@@ -73,7 +104,7 @@ async def iterate_pagination(
 
         await page_links.nth(i).click()
         await page.wait_for_load_state("networkidle")
-        await page.wait_for_selector("table", state="visible")
+        await page.wait_for_selector(RESULTS_TABLE_SELECTOR, state="visible")
 
         result = await callback(page)
         if result is not None:
